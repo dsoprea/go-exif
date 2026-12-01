@@ -1,6 +1,7 @@
 package exifcommon
 
 import (
+	"bytes"
 	"errors"
 	"io"
 
@@ -159,10 +160,30 @@ func (vc *ValueContext) readRawEncoded() (rawBytes []byte, err error) {
 	_, err = vc.rs.Seek(int64(vc.valueOffset), io.SeekStart)
 	log.PanicIf(err)
 
-	rawBytes = make([]byte, vc.unitCount*unitSizeRaw)
+	// Use a 64-bit width so unitCount*unitSize cannot wrap a uint32 before the
+	// length is checked against the available input.
+	byteLength := uint64(vc.unitCount) * uint64(unitSizeRaw)
+	if byteLength > uint64(int(^uint(0)>>1)) {
+		log.Panicf("value byte-length overflows int: unit-count (%d) * unit-size (%d)", vc.unitCount, unitSizeRaw)
+	}
 
-	_, err = io.ReadFull(vc.rs, rawBytes)
+	// Read at most byteLength bytes without pre-allocating a buffer of that
+	// size (unitCount comes from the IFD and may not match the remaining
+	// input). A complete value still yields exactly byteLength bytes, matching
+	// io.ReadFull.
+	var b bytes.Buffer
+	_, err = io.Copy(&b, io.LimitReader(vc.rs, int64(byteLength)))
 	log.PanicIf(err)
+
+	rawBytes = b.Bytes()
+	if uint64(len(rawBytes)) != byteLength {
+		err = io.ErrUnexpectedEOF
+		if len(rawBytes) == 0 {
+			err = io.EOF
+		}
+
+		log.PanicIf(err)
+	}
 
 	return rawBytes, nil
 }
